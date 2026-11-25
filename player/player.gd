@@ -1,7 +1,6 @@
 extends CharacterBody2D
 class_name Player
 
-
 enum Flag {
 	DASHING = 1 << 0,
 	WALL_CLINGING = 1 << 1,
@@ -12,7 +11,7 @@ enum Flag {
 	SPECIAL = 1 << 6,
 	FULLLOCK = 1 << 7,
 	MOVEMENT_LOCK = 1 << 8,
-	JUMP_SQUATTING = 1 << 9,
+	JUMP_SQUAT = 1 << 9,
 }
 
 var flags: int = 0
@@ -108,10 +107,6 @@ var hit_flash_timer := 0.0
 @export var knockback_control_lock_time := 0.15
 
 @export_group("Body Push")
-# Half-extents used by Enemy._apply_player_overlap_push to keep the player
-# and enemies from ever occupying the same space, now that they don't
-# physically collide. Approximate the player's collision shape — tune here
-# rather than trying to read the CollisionShape2D's actual shape at runtime.
 @export var body_push_radius := 6.0
 @export var body_push_half_height := 9.0
 
@@ -170,27 +165,23 @@ var special_state_timer := 0.0
 var _sprite_base_scale := Vector2.ONE
 
 @export_group("Movement")
-@export var max_speed := 250.0
-@export var max_air_speed := 250.0
+@export var walk_speed := 240.0
+@export var run_speed := 450.0
+@export var air_speed := 250.0
 @export var acceleration := 1200.0
-@export var air_acceleration := 1150.0
+@export var run_accel := 2000.0
+@export var air_acceleration := 1200.0
 @export var friction := 1800.0
 @export var air_friction := 900.0
-@export var run_jump_speed_boost := 50.0
-@export var run_jump_boost_ease_duration := 0.3
-
-var run_jump_boost_timer := 0.0
-var run_jump_boost_start_speed := 0.0
-var run_jump_boost_direction := 0
-
+var dash_held := 0
 
 @export_group("Jump / Gravity")
-@export_range(0, 12, 1) var jump_squat_frames := 4
+@export_range(0, 12, 1) var jump_squat_frames := 7
 @export_range(0.5, 1.0, 0.01) var jump_speed_multiplier := 0.97
 @export var jump_velocity := -280.0
 @export var gravity := 980.0
 @export var max_fall_speed := 630.0
-@export var jump_cut_multiplier := 0.6
+@export var jump_cut_multiplier := 0.8
 @export var apex_threshold := 120.0
 @export var apex_gravity_mult := 0.7
 @export var fall_gravity_mult := 1.25
@@ -202,10 +193,9 @@ var _jump_arc_active := false
 
 const WALL_JUMP_CUT_DISABLE_TIME := 0.2
 
-
 @export_group("Coyote / Buffer")
 @export var coyote_time := 0.05
-@export var jump_buffer_time := 0.1
+@export var jump_buffer_time := 0.2
 @export var dash_buffer_time := 0.1
 
 var coyote_timer := 0.0
@@ -215,12 +205,12 @@ var dash_buffer_timer := 0.0
 
 
 @export_group("Dash")
-@export var dash_speed := 670.0
-@export var dash_duration := 0.05
-@export var dash_cooldown := 0.4
-@export var dash_land_cooldown := 0
+@export var dash_speed := 500.0
+@export var dash_duration := 0.1
+@export var dash_cooldown := 0.5
+@export var dash_land_cooldown := 0.2
 @export var dash_grace_time := 0.05
-@export var dash_gravity_mult := 0.75
+@export var dash_gravity_mult := 0.7
 @export var dash_tail_speed_mult := 0.6
 @export var dash_start_ease_window := 0.15
 @export var dash_animation_speed_mult := 4.0
@@ -253,8 +243,8 @@ var wall_normal := Vector2.ZERO
 var last_wall_normal := Vector2.ZERO
 
 
-@export var wall_jump_push_force := 260.0
-@export var wall_climb_jump_push_force := 140.0
+@export var wall_jump_push_force := 180.0
+@export var wall_climb_jump_push_force := 160.0
 @export var wall_jump_control_lock_time := 0.12
 
 @export_group("Wall Jump Forgiveness")
@@ -280,27 +270,25 @@ var respawn_lock_timer := 0.0
 
 
 func _physics_process(delta: float) -> void:
-	# Catch a non-finite velocity here, before anything this frame (corner
-	# correction, dash raycasts, move_and_slide) gets a chance to feed it
-	# into an internal Vector2.normalized() and spam engine warnings. The
-	# check in _apply_movement() further down only protects move_and_slide
-	# itself — this one protects the whole frame, since corner correction
-	# and the dash wall-check run earlier and would otherwise use whatever
-	# bad value carried over.
 	if not velocity.is_finite():
 		velocity = Vector2.ZERO
-
+	
+	var grounded := is_on_floor()
+	
 	var input_x := Input.get_axis("move_left", "move_right")
 	var input_y := Input.get_axis("move_up", "move_down")
 	var jump_pressed := Input.is_action_just_pressed("jump")
 	var jump_released := Input.is_action_just_released("jump")
-	var dash_pressed := Input.is_action_just_pressed("dash")
+	var dash_pressed := Input.is_action_just_released("dash") and dash_held <= 10
 	var attack_pressed := Input.is_action_just_pressed("attack")
 	var parry_pressed := Input.is_action_just_pressed("parry")
 	var special_pressed := Input.is_action_just_pressed("special")
-
-	var grounded := is_on_floor()
-
+	
+	if Input.is_action_pressed("dash"):
+		dash_held += 1
+	else:
+		dash_held = 0
+	
 	if has_flag(Flag.DEAD) or respawn_lock_timer > 0.0:
 		dash_pressed = false
 		jump_pressed = false
@@ -334,7 +322,6 @@ func _physics_process(delta: float) -> void:
 	_handle_normal_movement(input_x, grounded, delta, was_dashing)
 
 	jump_consumed = _handle_jump_execution(jump_pressed, jump_released, grounded, jump_consumed)
-	_handle_run_jump_boost(input_x, delta)
 
 	_handle_wall_cling_state(input_x, grounded)
 	_handle_gravity(input_x, input_y, grounded, delta)
@@ -427,7 +414,7 @@ func _update_animation() -> void:
 			sprite.play("hit")
 		return
 
-	if has_flag(Flag.JUMP_SQUATTING):
+	if has_flag(Flag.JUMP_SQUAT):
 		if sprite.animation != "idle":
 			sprite.play("idle")
 		return
@@ -490,7 +477,6 @@ func _handle_dash_start(input_x: float, _input_y: float) -> void:
 	velocity.x = dash_direction.x * dash_speed
 	dash_available = false
 	dash_buffer_timer = 0.0
-	run_jump_boost_timer = 0.0
 	set_flag(Flag.DASHING, true)
 	sprite.play("dash", dash_animation_speed_mult)
 
@@ -562,30 +548,25 @@ func _handle_checkpoint(grounded: bool) -> void:
 func _handle_dash_state(delta: float, jump_consumed: int) -> int:
 	if not has_flag(Flag.DASHING):
 		return jump_consumed
-
-	# dash_duration <= 0 would divide-by-zero below every frame with no way
-	# for dash_timer <= 0.0 to ever end it (a stuck dash also happens to be
-	# exactly what produces the "Vector2 cannot be normalized" spam, since
-	# velocity.x would become NaN and stay that way). Bail out to a clean
-	# end instead of ever computing that division.
+	
 	if dash_duration <= 0.0:
 		_end_dash()
 		return jump_consumed
-
+	
 	dash_timer -= delta
-
+	
 	var t: float = 1.0 - (dash_timer / dash_duration)
 	var start_ease: float = smoothstep(0.0, dash_start_ease_window, t)
 	var tail_ease: float = lerp(1.0, dash_tail_speed_mult, smoothstep(0.5, 1.0, t))
 	var speed_mult: float = start_ease * tail_ease
 	velocity.x = dash_direction.x * dash_speed * speed_mult
-
+	
 	if not dash_available and dash_timer <= dash_duration * dash_ledge_refill_window:
 		_check_ledge_refill()
-
+	
 	if dash_timer <= 0.0:
 		_end_dash()
-
+	
 	return jump_consumed
 
 
@@ -602,7 +583,7 @@ func _check_ledge_refill() -> void:
 func _end_dash() -> void:
 	if not has_flag(Flag.DASHING):
 		return
-
+	
 	set_flag(Flag.DASHING, false)
 	dash_cooldown_timer = dash_cooldown
 	dash_grace_timer = dash_grace_time
@@ -614,7 +595,7 @@ func _start_fulllock() -> void:
 		set_flag(Flag.FULLLOCK, false)
 		fulllock_timer = 0.0
 		return
-
+	
 	set_flag(Flag.FULLLOCK, true)
 	fulllock_timer = Global.frames_to_seconds(fulllock_frames)
 	jump_buffered = false
@@ -629,7 +610,7 @@ func _start_movement_lock() -> void:
 		set_flag(Flag.MOVEMENT_LOCK, false)
 		movement_lock_timer = 0.0
 		return
-
+	
 	set_flag(Flag.MOVEMENT_LOCK, true)
 	movement_lock_timer = Global.frames_to_seconds(movement_lock_frames)
 	dash_buffer_timer = 0.0
@@ -653,7 +634,20 @@ func _handle_normal_movement(input_x: float, grounded: bool, delta: float, was_d
 	if direction != 0.0 and not has_flag(Flag.ATTACKING):
 		facing_direction = int(sign(direction))
 
-	var max_spd := max_speed if grounded else max_air_speed
+	var max_spd : float
+	var is_running := grounded and dash_held >= 10
+	var turning : bool = velocity.x != 0.0 and sign(velocity.x) != sign(direction)
+	
+	if is_running:
+		accel = run_accel
+	
+	if is_running:
+		max_spd = run_speed
+	elif grounded:
+		max_spd = walk_speed
+	else:
+		max_spd = air_speed
+	
 	var target_speed := direction * max_spd
 
 	if wall_jump_control_lock_timer > 0.0 or control_lock_timer > 0.0 or respawn_lock_timer > 0.0:
@@ -663,6 +657,8 @@ func _handle_normal_movement(input_x: float, grounded: bool, delta: float, was_d
 	if direction != 0.0:
 		if abs(velocity.x) > max_spd and sign(velocity.x) == sign(direction):
 			velocity.x = move_toward(velocity.x, target_speed, fric * delta)
+		elif is_running and turning:
+			velocity.x = move_toward(velocity.x, target_speed, acceleration * delta)
 		else:
 			velocity.x = move_toward(velocity.x, target_speed, accel * delta)
 	else:
@@ -670,7 +666,7 @@ func _handle_normal_movement(input_x: float, grounded: bool, delta: float, was_d
 
 
 func _handle_jump_execution(_jump_pressed: bool, jump_released: bool, grounded: bool, jump_consumed: int) -> int:
-	if has_flag(Flag.JUMP_SQUATTING):
+	if has_flag(Flag.JUMP_SQUAT):
 		if jump_released:
 			_jump_squat_jump_released = true
 		_jump_squat_frames_remaining -= 1
@@ -678,7 +674,6 @@ func _handle_jump_execution(_jump_pressed: bool, jump_released: bool, grounded: 
 			var jump_was_released := _jump_squat_jump_released
 			_cancel_jump_squat()
 			_set_jump_velocity()
-			_start_run_jump_boost()
 			if jump_was_released:
 				velocity.y *= jump_cut_multiplier
 			return 1
@@ -702,9 +697,6 @@ func _handle_jump_execution(_jump_pressed: bool, jump_released: bool, grounded: 
 		if not grounded and coyote_timer > 0.0:
 			coyote_timer = 0.0
 
-		if not has_flag(Flag.DASHING):
-			_start_run_jump_boost()
-
 		set_flag(Flag.WALL_CLINGING, false)
 		return 1
 
@@ -712,17 +704,17 @@ func _handle_jump_execution(_jump_pressed: bool, jump_released: bool, grounded: 
 
 
 func _start_jump_squat() -> void:
-	set_flag(Flag.JUMP_SQUATTING, true)
+	set_flag(Flag.JUMP_SQUAT, true)
 	_jump_squat_frames_remaining = jump_squat_frames
 	_jump_squat_jump_released = false
 	sprite.scale = _sprite_base_scale * Vector2(1.0, 0.9)
 
 
 func _cancel_jump_squat() -> void:
-	if not has_flag(Flag.JUMP_SQUATTING):
+	if not has_flag(Flag.JUMP_SQUAT):
 		return
 
-	set_flag(Flag.JUMP_SQUATTING, false)
+	set_flag(Flag.JUMP_SQUAT, false)
 	_jump_squat_frames_remaining = 0
 	_jump_squat_jump_released = false
 	sprite.scale = _sprite_base_scale
@@ -731,34 +723,6 @@ func _cancel_jump_squat() -> void:
 func _set_jump_velocity(strength: float = 1.0) -> void:
 	velocity.y = jump_velocity * jump_speed_multiplier * strength
 	_jump_arc_active = true
-
-
-func _start_run_jump_boost() -> void:
-	var takeoff_speed_ratio: float = clampf(abs(velocity.x) / max_speed, 0.0, 1.0)
-	var boost_amount := run_jump_speed_boost * takeoff_speed_ratio
-	if boost_amount > 0.0:
-		run_jump_boost_direction = int(sign(velocity.x)) if velocity.x != 0.0 else facing_direction
-		run_jump_boost_start_speed = abs(velocity.x) + boost_amount
-		run_jump_boost_timer = run_jump_boost_ease_duration
-
-
-func _handle_run_jump_boost(input_x: float, delta: float) -> void:
-	if run_jump_boost_timer <= 0.0:
-		return
-
-	if has_flag(Flag.DASHING | Flag.HURT):
-		run_jump_boost_timer = 0.0
-		return
-
-	if int(sign(input_x)) != run_jump_boost_direction:
-		run_jump_boost_timer = 0.0
-		return
-
-	run_jump_boost_timer = maxf(run_jump_boost_timer - delta, 0.0)
-	var t: float = 1.0 - (run_jump_boost_timer / run_jump_boost_ease_duration)
-	var eased_speed: float = lerp(run_jump_boost_start_speed, max_air_speed, smoothstep(0.0, 1.0, t))
-	velocity.x = run_jump_boost_direction * eased_speed
-
 
 func _handle_wall_cling_state(input_x: float, grounded: bool) -> void:
 	var pushing_into_wall := (
@@ -844,7 +808,6 @@ func _handle_wall_jump(input_x: float, _jump_pressed: bool, grounded: bool, jump
 	wall_jump_buffered = false
 	jump_buffered = false
 	jump_buffer_timer = 0.0
-	run_jump_boost_timer = 0.0
 	set_flag(Flag.WALL_CLINGING, false)
 	coyote_timer = 0.0
 	wall_coyote_timer = 0.0
@@ -1120,7 +1083,7 @@ func _consume_parried_hitbox(source_hitbox: Area2D) -> bool:
 	var hitbox_id := source_hitbox.get_instance_id()
 	if not _parried_hitbox_expirations.has(hitbox_id):
 		return false
-
+	
 	_parried_hitbox_expirations.erase(hitbox_id)
 	return true
 
@@ -1129,20 +1092,20 @@ func _prune_parried_hitboxes() -> void:
 	for hitbox_id in _parried_hitbox_expirations.keys():
 		if now >= int(_parried_hitbox_expirations[hitbox_id]):
 			_parried_hitbox_expirations.erase(hitbox_id)
-
+	
 func _on_parry_success(source_hitbox: Area2D = null) -> void:
 	if source_hitbox:
 		_parried_hitbox_expirations[source_hitbox.get_instance_id()] = Time.get_ticks_msec() + 500
-
+	
 	_parry_heal_accumulator += parry_heal_amount
 	while _parry_heal_accumulator >= 1.0 and current_health < max_health:
 		_parry_heal_accumulator -= 1.0
 		current_health += 1
-
+	
 	parry_flash_timer = PARRY_FLASH_DURATION
-
+	
 	current_meter = mini(current_meter + 1, max_meter)
-
+	
 	if source_hitbox:
 		var enemy := source_hitbox.get_parent() as Enemy
 		if enemy:
@@ -1158,20 +1121,13 @@ func _on_hitbox_area_entered(area: Area2D) -> void:
 		_resolve_enemy_hit(area)
 	else:
 		hazard_hit()
-
-
-# Delay damage briefly so a parry started during impact hitstop can register.
-# A successful overlap in ParryHurtbox marks this specific attack as parried,
-# and take_enemy_damage() consumes that mark before applying deferred damage.
+	
 func _resolve_enemy_hit(hitbox: DamageHitbox) -> void:
 	if is_invulnerable():
 		return
-
+	
 	await Global.hitstop(Global.frames_to_seconds(enemy_hit_hitstop_frames))
-
-	# The hitbox (and the enemy it belongs to) can have been freed during
-	# that real-time delay — e.g. the same hit that's resolving here also
-	# got the enemy killed some other way in the meantime.
+	
 	if not is_instance_valid(hitbox):
 		return
 
@@ -1229,10 +1185,6 @@ func dead() -> void:
 	timer.start()
 
 func _on_timer_timeout() -> void:
-	# Same reasoning as pauseMenu.gd's restart handler: a hitstop's real-time
-	# timer can still be mid-flight when death reloads the scene, and
-	# Engine.time_scale = 1.0 alone doesn't clear Global's hitstop counter —
-	# leaving it desynced for whatever the next hitstop call is.
 	Global.reset_hitstop()
 	Engine.time_scale = 1.0
 	get_tree().reload_current_scene()
