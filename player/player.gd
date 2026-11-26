@@ -110,8 +110,8 @@ var hit_flash_timer := 0.0
 @export var body_push_radius := 6.0
 @export var body_push_half_height := 9.0
 
-const ENEMY_HURTBOX_LAYER := 64  # project.godot layer_7 "EnemyHurtbox"
-const ENEMY_ATTACK_HITBOX_LAYER := 16  # project.godot layer_5 "Hitbox"
+const ENEMY_HURTBOX_LAYER := 64
+const ENEMY_ATTACK_HITBOX_LAYER := 16
 
 @export_group("Attack")
 @export var attack_damage := 1
@@ -133,13 +133,13 @@ var _attack_recoil_applied := false
 @export_group("Parry")
 @export var parry_window_duration := 0.18
 @export var parry_cooldown := 0.5
+@export var parry_friction := 750
 @export var fulllock_frames := 5
 @export var movement_lock_frames := 5
 @export var parry_heal_amount := 0.25
 
 # Unused for now
 @export var parry_damage := 0.5
-@export var parry_knockback_force := 270.0
 @export var parry_stun_frames := 45
 
 var parry_state_timer := 0.0
@@ -165,22 +165,21 @@ var special_state_timer := 0.0
 var _sprite_base_scale := Vector2.ONE
 
 @export_group("Movement")
-@export var walk_speed := 240.0
-@export var run_speed := 450.0
-@export var air_speed := 250.0
-@export var acceleration := 1200.0
+@export var walk_speed := 250.0
+@export var run_speed := 400.0
+@export var air_speed := 240.0
+@export var acceleration := 1400.0
 @export var run_accel := 2000.0
 @export var air_acceleration := 1200.0
 @export var friction := 1800.0
 @export var air_friction := 900.0
-var dash_held := 0
 
 @export_group("Jump / Gravity")
-@export_range(0, 12, 1) var jump_squat_frames := 7
+@export_range(0, 12, 1) var jump_squat_frames := 4
 @export_range(0.5, 1.0, 0.01) var jump_speed_multiplier := 0.97
 @export var jump_velocity := -280.0
 @export var gravity := 980.0
-@export var max_fall_speed := 630.0
+@export var max_fall_speed := 600.0
 @export var jump_cut_multiplier := 0.8
 @export var apex_threshold := 120.0
 @export var apex_gravity_mult := 0.7
@@ -205,14 +204,13 @@ var dash_buffer_timer := 0.0
 
 
 @export_group("Dash")
-@export var dash_speed := 500.0
-@export var dash_duration := 0.1
+@export var dash_speed := 456.0
+@export var dash_duration := 0.07
 @export var dash_cooldown := 0.5
 @export var dash_land_cooldown := 0.2
 @export var dash_grace_time := 0.05
-@export var dash_gravity_mult := 0.7
-@export var dash_tail_speed_mult := 0.6
-@export var dash_start_ease_window := 0.15
+@export var dash_gravity_mult := 0.6
+@export var dash_start_ease_window := 0.5
 @export var dash_animation_speed_mult := 4.0
 @export var dash_ledge_refill_window := 0.3
 @export var dash_ledge_check_distance := 10.0
@@ -279,15 +277,10 @@ func _physics_process(delta: float) -> void:
 	var input_y := Input.get_axis("move_up", "move_down")
 	var jump_pressed := Input.is_action_just_pressed("jump")
 	var jump_released := Input.is_action_just_released("jump")
-	var dash_pressed := Input.is_action_just_released("dash") and dash_held <= 10
+	var dash_pressed := Input.is_action_just_pressed("dash")
 	var attack_pressed := Input.is_action_just_pressed("attack")
 	var parry_pressed := Input.is_action_just_pressed("parry")
 	var special_pressed := Input.is_action_just_pressed("special")
-	
-	if Input.is_action_pressed("dash"):
-		dash_held += 1
-	else:
-		dash_held = 0
 	
 	if has_flag(Flag.DEAD) or respawn_lock_timer > 0.0:
 		dash_pressed = false
@@ -557,9 +550,7 @@ func _handle_dash_state(delta: float, jump_consumed: int) -> int:
 	
 	var t: float = 1.0 - (dash_timer / dash_duration)
 	var start_ease: float = smoothstep(0.0, dash_start_ease_window, t)
-	var tail_ease: float = lerp(1.0, dash_tail_speed_mult, smoothstep(0.5, 1.0, t))
-	var speed_mult: float = start_ease * tail_ease
-	velocity.x = dash_direction.x * dash_speed * speed_mult
+	velocity.x = dash_direction.x * dash_speed * start_ease
 	
 	if not dash_available and dash_timer <= dash_duration * dash_ledge_refill_window:
 		_check_ledge_refill()
@@ -620,11 +611,11 @@ func _handle_normal_movement(input_x: float, grounded: bool, delta: float, was_d
 	if has_flag(Flag.DASHING) or was_dashing:
 		return
 
-	if has_flag(Flag.MOVEMENT_LOCK):
-		input_x = 0.0
+	if has_flag(Flag.FULLLOCK):
+		return
 
 	if has_flag(Flag.PARRYING) and grounded:
-		velocity.x = 0.0
+		velocity.x = move_toward(velocity.x, 0.0, parry_friction * delta)
 		return
 
 	var direction := input_x
@@ -635,7 +626,7 @@ func _handle_normal_movement(input_x: float, grounded: bool, delta: float, was_d
 		facing_direction = int(sign(direction))
 
 	var max_spd : float
-	var is_running := grounded and dash_held >= 10
+	var is_running := grounded and Input.is_action_pressed("dash")
 	var turning : bool = velocity.x != 0.0 and sign(velocity.x) != sign(direction)
 	
 	if is_running:
@@ -649,11 +640,11 @@ func _handle_normal_movement(input_x: float, grounded: bool, delta: float, was_d
 		max_spd = air_speed
 	
 	var target_speed := direction * max_spd
-
+	
 	if wall_jump_control_lock_timer > 0.0 or control_lock_timer > 0.0 or respawn_lock_timer > 0.0:
 		velocity.x = move_toward(velocity.x, 0.0, fric * delta)
 		return
-
+	
 	if direction != 0.0:
 		if abs(velocity.x) > max_spd and sign(velocity.x) == sign(direction):
 			velocity.x = move_toward(velocity.x, target_speed, fric * delta)
@@ -794,9 +785,11 @@ func _handle_wall_jump(input_x: float, _jump_pressed: bool, grounded: bool, jump
 	if is_climb:
 		velocity.x = push_direction * wall_climb_jump_push_force
 		_set_jump_velocity()
+		dash_available = true
 	else:
 		velocity.x = push_direction * wall_jump_push_force
 		_set_jump_velocity(0.8)
+		dash_available = true
 
 	wall_jump_redirect_timer = wall_jump_redirect_window
 	wall_jump_redirect_push_direction = push_direction
