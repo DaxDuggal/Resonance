@@ -72,7 +72,6 @@ func _ready() -> void:
 	attack_up_hitbox.knockback_force = attack_knockback_force
 	attack_down_hitbox.damage = attack_damage
 	attack_down_hitbox.knockback_force = attack_knockback_force
-	special_hitbox.damage = special_damage
 
 	_sync_hitbox_visual_to_shape(attack_hitbox_shape, attack_hitbox_visual)
 	_sync_hitbox_visual_to_shape(attack_up_hitbox_shape, attack_up_hitbox_visual)
@@ -156,18 +155,12 @@ const PARRY_FLASH_DURATION := 0.15
 @export var max_meter := 3
 var current_meter := 0
 
-@export_group("Special")
-@export var special_damage := 3
-@export var special_duration := 0.4
-
-var special_state_timer := 0.0
-
 var _sprite_base_scale := Vector2.ONE
 
 @export_group("Movement")
-@export var walk_speed := 250.0
-@export var run_speed := 400.0
-@export var air_speed := 240.0
+@export var walk_speed := 210.0
+@export var run_speed := 390.0
+@export var air_speed := 210.0
 @export var acceleration := 1400.0
 @export var run_accel := 2000.0
 @export var air_acceleration := 1200.0
@@ -178,7 +171,7 @@ var _sprite_base_scale := Vector2.ONE
 @export_range(0, 12, 1) var jump_squat_frames := 4
 @export_range(0.5, 1.0, 0.01) var jump_speed_multiplier := 0.97
 @export var jump_velocity := -280.0
-@export var gravity := 980.0
+@export var gravity := 960.0
 @export var max_fall_speed := 600.0
 @export var jump_cut_multiplier := 0.8
 @export var apex_threshold := 120.0
@@ -204,8 +197,8 @@ var dash_buffer_timer := 0.0
 
 
 @export_group("Dash")
-@export var dash_speed := 456.0
-@export var dash_duration := 0.07
+@export var dash_speed := 450.0
+@export var dash_duration := 0.04
 @export var dash_cooldown := 0.5
 @export var dash_land_cooldown := 0.2
 @export var dash_grace_time := 0.05
@@ -241,12 +234,12 @@ var wall_normal := Vector2.ZERO
 var last_wall_normal := Vector2.ZERO
 
 
-@export var wall_jump_push_force := 180.0
+@export var wall_jump_push_force := 240.0
 @export var wall_climb_jump_push_force := 160.0
 @export var wall_jump_control_lock_time := 0.12
 
 @export_group("Wall Jump Forgiveness")
-@export var wall_coyote_time := 0.03
+@export var wall_coyote_time := 0.05
 @export var wall_jump_redirect_window := 0.1
 @export_group("")
 
@@ -264,8 +257,7 @@ var respawn_lock_timer := 0.0
 
 
 @export_group("Assists")
-@export var corner_correction_pixels := 4
-
+@export var corner_correction_pixels := 5
 
 func _physics_process(delta: float) -> void:
 	if not velocity.is_finite():
@@ -280,7 +272,6 @@ func _physics_process(delta: float) -> void:
 	var dash_pressed := Input.is_action_just_pressed("dash")
 	var attack_pressed := Input.is_action_just_pressed("attack")
 	var parry_pressed := Input.is_action_just_pressed("parry")
-	var special_pressed := Input.is_action_just_pressed("special")
 	
 	if has_flag(Flag.DEAD) or respawn_lock_timer > 0.0:
 		dash_pressed = false
@@ -288,7 +279,6 @@ func _physics_process(delta: float) -> void:
 		jump_released = false
 		attack_pressed = false
 		parry_pressed = false
-		special_pressed = false
 		input_x = 0.0
 		input_y = 0.0
 
@@ -298,7 +288,6 @@ func _physics_process(delta: float) -> void:
 		jump_released = false
 		attack_pressed = false
 		parry_pressed = false
-		special_pressed = false
 		input_x = 0.0
 		input_y = 0.0
 	_handle_invulnerability(delta)
@@ -307,7 +296,6 @@ func _physics_process(delta: float) -> void:
 	_handle_dash_start(input_x, input_y)
 	_handle_attack_start(attack_pressed, input_y)
 	_handle_parry_start(parry_pressed)
-	_handle_special_start(special_pressed)
 	_handle_checkpoint(grounded)
 
 	var was_dashing := has_flag(Flag.DASHING)
@@ -460,7 +448,6 @@ func _handle_dash_start(input_x: float, _input_y: float) -> void:
 
 	var dash_dir := Vector2(sign(input_x), 0.0) if input_x != 0.0 else Vector2(facing_direction, 0.0)
 
-	_cancel_jump_squat()
 	_jump_arc_active = false
 	facing_direction = int(dash_dir.x)
 
@@ -484,7 +471,6 @@ func _handle_attack_start(attack_pressed: bool, input_y: float) -> void:
 	if has_flag(Flag.HURT | Flag.DEAD):
 		return
 
-	_cancel_jump_squat()
 	if input_y < -0.5:
 		attack_direction = Vector2.UP
 	elif input_y > 0.5 and not is_on_floor():
@@ -508,30 +494,9 @@ func _handle_parry_start(parry_pressed: bool) -> void:
 	if has_flag(Flag.HURT | Flag.DEAD | Flag.DASHING | Flag.ATTACKING):
 		return
 
-	_cancel_jump_squat()
 	set_flag(Flag.PARRYING, true)
 	parry_state_timer = parry_window_duration
 	parry_cooldown_timer = parry_cooldown
-
-
-func _handle_special_start(special_pressed: bool) -> void:
-	if has_flag(Flag.FULLLOCK):
-		return
-
-	if not special_pressed or has_flag(Flag.SPECIAL):
-		return
-
-	if current_meter < max_meter:
-		return
-
-	if has_flag(Flag.HURT | Flag.DEAD | Flag.DASHING | Flag.ATTACKING | Flag.PARRYING):
-		return
-
-	_cancel_jump_squat()
-	current_meter = 0
-	set_flag(Flag.SPECIAL, true)
-	special_state_timer = special_duration
-
 
 func _handle_checkpoint(grounded: bool) -> void:
 	if grounded and not has_flag(Flag.HURT | Flag.DEAD) and hazard_overlap_count == 0:
@@ -676,7 +641,7 @@ func _handle_jump_execution(_jump_pressed: bool, jump_released: bool, grounded: 
 	if not jump_buffered or jump_consumed:
 		return jump_consumed
 
-	if (grounded or coyote_timer > 0.0 or has_flag(Flag.DASHING)) and not has_flag(Flag.HURT):
+	if (grounded or coyote_timer > 0.0) and not has_flag(Flag.HURT):
 		if grounded and not has_flag(Flag.DASHING) and jump_squat_frames > 0:
 			_start_jump_squat()
 			jump_buffered = false
@@ -733,8 +698,7 @@ func _handle_wall_cling_state(input_x: float, grounded: bool) -> void:
 
 func _handle_gravity(_input_x: float, _input_y: float, grounded: bool, delta: float) -> void:
 	if has_flag(Flag.DASHING):
-		var dash_grav_mult := dash_gravity_mult if velocity.y >= 0.0 else 1.0
-		velocity.y += gravity * dash_grav_mult * delta
+		velocity.y = move_toward(velocity.y, 0.0, dash_gravity_mult * delta)
 		return
 
 	if grounded:
@@ -788,7 +752,7 @@ func _handle_wall_jump(input_x: float, _jump_pressed: bool, grounded: bool, jump
 		dash_available = true
 	else:
 		velocity.x = push_direction * wall_jump_push_force
-		_set_jump_velocity(0.8)
+		_set_jump_velocity()
 		dash_available = true
 
 	wall_jump_redirect_timer = wall_jump_redirect_window
@@ -891,18 +855,8 @@ func _update_timers(delta: float) -> void:
 	parry_cooldown_timer = tick_timer(parry_cooldown_timer, delta)
 	parry_flash_timer = tick_timer(parry_flash_timer, delta)
 
-	if special_state_timer > 0.0:
-		special_state_timer = tick_timer(special_state_timer, delta)
-		if special_state_timer <= 0.0:
-			set_flag(Flag.SPECIAL, false)
-
 
 func _apply_movement(delta: float) -> void:
-	# Safety net: move_and_slide() normalizes velocity internally for slide
-	# resolution, so a NaN/Inf ever sneaking into it (a stray bad knockback
-	# vector, a division edge case, etc.) would throw a native "cannot be
-	# normalized" warning deep in the engine. Catch it here instead, where
-	# it's obvious what happened and easy to reset cleanly.
 	if not velocity.is_finite():
 		velocity = Vector2.ZERO
 
